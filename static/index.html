@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chat Distribuído</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: system-ui, sans-serif; padding: 20px; background: #f5f5f5; }
+        .container { max-width: 800px; margin: 0 auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .hidden { display: none; }
+        input, button { padding: 8px 12px; margin: 4px; border: 1px solid #ddd; border-radius: 4px; }
+        button { background: #007bff; color: white; border: none; cursor: pointer; }
+        button:hover { background: #0056b3; }
+        .room-list { margin: 10px 0; }
+        .room-item { padding: 8px; margin: 4px 0; background: #f8f9fa; border-radius: 4px; cursor: pointer; }
+        .room-item:hover { background: #e9ecef; }
+        .messages { height: 400px; overflow-y: auto; border: 1px solid #ddd; padding: 10px; margin: 10px 0; background: #fafafa; }
+        .message { padding: 8px; margin: 4px 0; background: white; border-radius: 4px; position: relative; }
+        .message.deleted { opacity: 0.6; font-style: italic; }
+        .message-user { font-weight: bold; color: #007bff; }
+        .message-text { margin: 4px 0; }
+        .delete-btn { position: absolute; right: 8px; top: 8px; padding: 4px 8px; font-size: 12px; background: #dc3545; }
+        .presence { margin: 10px 0; padding: 8px; background: #e7f3ff; border-radius: 4px; }
+        .presence-title { font-weight: bold; margin-bottom: 4px; }
+        .send-form { display: flex; gap: 8px; margin-top: 10px; }
+        .send-form input { flex: 1; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Chat Distribuído</h1>
+
+        <!-- Entrada de nome -->
+        <div id="nameScreen">
+            <p>Digite seu nome:</p>
+            <input type="text" id="nameInput" placeholder="Seu nome">
+            <button onclick="setName()">Entrar</button>
+        </div>
+
+        <!-- Tela de salas -->
+        <div id="roomsScreen" class="hidden">
+            <h2>Salas</h2>
+            <div>
+                <input type="text" id="newRoomInput" placeholder="Nome da sala">
+                <button onclick="createRoom()">Criar Sala</button>
+                <button onclick="loadRooms()">Atualizar</button>
+            </div>
+            <div id="roomsList" class="room-list"></div>
+        </div>
+
+        <!-- Tela de chat -->
+        <div id="chatScreen" class="hidden">
+            <h2 id="roomName"></h2>
+            <button onclick="leaveRoom()">Sair da Sala</button>
+            <div id="presence" class="presence">
+                <div class="presence-title">Online:</div>
+                <div id="presenceList"></div>
+            </div>
+            <div id="messages" class="messages"></div>
+            <div class="send-form">
+                <input type="text" id="messageInput" placeholder="Digite sua mensagem">
+                <button onclick="sendMessage()">Enviar</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let userName = '';
+        let currentRoom = null;
+        let eventSource = null;
+        let heartbeatTimer = null;
+        let receivedSeqs = new Set();
+
+        function setName() {
+            const name = document.getElementById('nameInput').value.trim();
+            if (!name) {
+                alert('Digite um nome válido');
+                return;
+            }
+            userName = name;
+            document.getElementById('nameScreen').classList.add('hidden');
+            document.getElementById('roomsScreen').classList.remove('hidden');
+            loadRooms();
+        }
+
+        async function loadRooms() {
+            try {
+                const response = await fetch('/rooms');
+                const rooms = await response.json();
+                const list = document.getElementById('roomsList');
+                list.innerHTML = '';
+                rooms.forEach(room => {
+                    const div = document.createElement('div');
+                    div.className = 'room-item';
+                    div.textContent = room.name;
+                    div.onclick = () => joinRoom(room);
+                    list.appendChild(div);
+                });
+            } catch (err) {
+                console.error('Erro ao carregar salas:', err);
+            }
+        }
+
+        async function createRoom() {
+            const name = document.getElementById('newRoomInput').value.trim();
+            if (!name) {
+                alert('Digite um nome para a sala');
+                return;
+            }
+            try {
+                const response = await fetch('/rooms', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name })
+                });
+                if (response.ok) {
+                    document.getElementById('newRoomInput').value = '';
+                    loadRooms();
+                }
+            } catch (err) {
+                console.error('Erro ao criar sala:', err);
+            }
+        }
+
+        async function joinRoom(room) {
+            currentRoom = room;
+            receivedSeqs.clear();
+
+            document.getElementById('roomsScreen').classList.add('hidden');
+            document.getElementById('chatScreen').classList.remove('hidden');
+            document.getElementById('roomName').textContent = room.name;
+            document.getElementById('messages').innerHTML = '';
+
+            // Envia heartbeat imediatamente
+            await sendHeartbeat();
+
+            // EventSource
+            eventSource = new EventSource(`/rooms/${room.id}/events`);
+
+            eventSource.addEventListener('message', (e) => {
+                const msg = JSON.parse(e.data);
+                if (receivedSeqs.has(msg.seq)) return;
+                receivedSeqs.add(msg.seq);
+                renderMessage(msg);
+            });
+
+            eventSource.addEventListener('delete', (e) => {
+                const msg = JSON.parse(e.data);
+                markAsDeleted(msg.seq);
+            });
+
+            eventSource.addEventListener('presence', (e) => {
+                const data = JSON.parse(e.data);
+                updatePresence(data.users);
+            });
+
+            // Heartbeat a cada 10 segundos
+            heartbeatTimer = setInterval(sendHeartbeat, 10000);
+        }
+
+        function leaveRoom() {
+            if (eventSource) {
+                eventSource.close();
+                eventSource = null;
+            }
+            if (heartbeatTimer) {
+                clearInterval(heartbeatTimer);
+                heartbeatTimer = null;
+            }
+            currentRoom = null;
+            receivedSeqs.clear();
+            document.getElementById('chatScreen').classList.add('hidden');
+            document.getElementById('roomsScreen').classList.remove('hidden');
+            loadRooms();
+        }
+
+        async function sendHeartbeat() {
+            if (!currentRoom) return;
+            try {
+                await fetch(`/rooms/${currentRoom.id}/heartbeat`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user: userName })
+                });
+            } catch (err) {
+                console.error('Erro ao enviar heartbeat:', err);
+            }
+        }
+
+        async function sendMessage() {
+            const input = document.getElementById('messageInput');
+            const text = input.value.trim();
+            if (!text || !currentRoom) return;
+
+            const idempotencyKey = crypto.randomUUID();
+
+            try {
+                const response = await fetch(`/rooms/${currentRoom.id}/messages`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Idempotency-Key': idempotencyKey
+                    },
+                    body: JSON.stringify({ user: userName, text })
+                });
+
+                if (response.ok) {
+                    input.value = '';
+                }
+            } catch (err) {
+                console.error('Erro ao enviar mensagem:', err);
+            }
+        }
+
+        function renderMessage(msg) {
+            const container = document.getElementById('messages');
+
+            // Verifica se já existe
+            let messageDiv = document.getElementById(`msg-${msg.seq}`);
+            if (!messageDiv) {
+                messageDiv = document.createElement('div');
+                messageDiv.id = `msg-${msg.seq}`;
+                messageDiv.className = 'message';
+                container.appendChild(messageDiv);
+            }
+
+            if (msg.deleted) {
+                messageDiv.className = 'message deleted';
+                messageDiv.innerHTML = `
+                    <span class="message-user">${escapeHtml(msg.user)}</span>
+                    <div class="message-text">(mensagem apagada)</div>
+                `;
+            } else {
+                messageDiv.className = 'message';
+                messageDiv.innerHTML = `
+                    <span class="message-user">${escapeHtml(msg.user)}</span>
+                    <div class="message-text">${escapeHtml(msg.text)}</div>
+                    ${msg.user === userName ? `<button class="delete-btn" onclick="deleteMessage(${msg.seq})">Apagar</button>` : ''}
+                `;
+            }
+
+            container.scrollTop = container.scrollHeight;
+        }
+
+        function markAsDeleted(seq) {
+            const msg = { seq, user: '', deleted: true };
+            renderMessage(msg);
+        }
+
+        async function deleteMessage(seq) {
+            if (!currentRoom) return;
+            try {
+                await fetch(`/rooms/${currentRoom.id}/messages/${seq}`, {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user: userName })
+                });
+            } catch (err) {
+                console.error('Erro ao apagar mensagem:', err);
+            }
+        }
+
+        function updatePresence(users) {
+            const list = document.getElementById('presenceList');
+            list.textContent = users.length > 0 ? users.join(', ') : 'Ninguém online';
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // Enter para enviar
+        document.getElementById('nameInput').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') setName();
+        });
+        document.getElementById('messageInput').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') sendMessage();
+        });
+    </script>
+</body>
+</html>

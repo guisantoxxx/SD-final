@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chat-config
+data:
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  HISTORY_SIZE: "100"
