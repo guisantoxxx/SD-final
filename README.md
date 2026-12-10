@@ -200,7 +200,13 @@ curl -X POST http://localhost:5000/rooms/{room_id}/messages \
   -d '{"user":"alice","text":"Olá!"}'
 ```
 
-## Testes
+## Testes e demonstração
+
+Os testes e o `demo.sh` devem ser executados no **setup local** (veja [Executando localmente](#executando-localmente)). Isso evita a necessidade de `kubectl port-forward` para acessar os Pods no Kubernetes.
+
+Para demonstrar o comportamento distribuído, o setup local é equivalente ao do Kubernetes: várias réplicas da mesma aplicação compartilham um único Redis, que mantém o estado e distribui os eventos via Pub/Sub. A diferença está na forma de executar e acessar as réplicas.
+
+### Testes
 
 Instale as dependências de desenvolvimento:
 
@@ -217,9 +223,9 @@ O teste de carga envia mensagens em paralelo e verifica:
 - respeito ao limite configurado do histórico
 - correspondência entre respostas `201` e mensagens efetivamente armazenadas
 
-## Demonstração distribuída
+### Demonstração distribuída
 
-Após iniciar duas réplicas nas portas `5001` e `5002` e o Redis na porta `6379`, execute:
+Com o Redis na porta `6379` e duas réplicas locais nas portas `5001` e `5002`, execute:
 
 ```bash
 ./demo.sh
